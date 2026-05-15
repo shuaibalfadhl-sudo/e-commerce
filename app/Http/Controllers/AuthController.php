@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Auth\Events\Registered;
 use Surfsidemedia\Shoppingcart\Facades\Cart;
 
@@ -31,7 +32,48 @@ class AuthController extends Controller
 			'password' => ['required'],
 		]);
 
+		$email = strtolower($request->input('email'));
+		$cacheKey = 'login_attempts_' . md5($email);
+		$cooldownKey = 'login_cooldown_' . md5($email);
+		$cooldownBaseKey = 'login_cooldown_base_' . md5($email);
+
+		// Check if this email is in cooldown
+		$cooldownSeconds = 0;
+		$cooldownUntil = null;
+		$showWarning = false;
+		$attemptsLeft = null;
+		$cooldownBase = Cache::get($cooldownBaseKey, 300); // start with 5 min
+		if (Cache::has($cooldownKey)) {
+			$cooldownUntil = Cache::get($cooldownKey);
+			$cooldownSeconds = $cooldownUntil - time();
+			if ($cooldownSeconds > 0) {
+				$showWarning = true;
+				// After cooldown, user gets 1 chance
+				$attemptsLeft = 1;
+				return back()
+					->withInput($request->only('email'))
+					->with([
+						'cooldown_seconds' => $cooldownSeconds,
+						'cooldown_until' => $cooldownUntil,
+						'show_warning' => $showWarning,
+						'attempts_left' => $attemptsLeft,
+					]);
+			} else {
+				Cache::forget($cooldownKey);
+				Cache::put($cacheKey, 2, $cooldownBase); // after cooldown, only 1 try left
+			}
+		}
+
+		$attempts = Cache::get($cacheKey, 0);
+		$showWarning = true;
+		$attemptsLeft = max(0, 3 - $attempts);
+
 		if (Auth::attempt($credentials, $request->filled('remember'))) {
+			// Successful login: reset attempts and cooldown
+			Cache::forget($cacheKey);
+			Cache::forget($cooldownKey);
+			Cache::forget($cooldownBaseKey);
+
 			$user = Auth::user();
 
 			if ($user->email_verified_at === null) {
@@ -44,15 +86,45 @@ class AuthController extends Controller
 			// Restore cart and wishlist from the database
 			Cart::instance('cart')->restore($user->id);
 			Cart::instance('wishlist')->restore($user->id);
-			
+            
 			$request->session()->regenerate();
 
 			return redirect()->intended('/');
+		} else {
+			$attempts++;
+			if ($attempts >= 3) {
+				// Set cooldown, double the cooldown each time
+				$cooldownBase = Cache::get($cooldownBaseKey, 300);
+				$newCooldown = $cooldownBase * 2;
+				$cooldownUntil = time() + $cooldownBase;
+				Cache::put($cooldownKey, $cooldownUntil, $cooldownBase);
+				Cache::put($cooldownBaseKey, $newCooldown, $newCooldown); // exponential backoff
+				Cache::forget($cacheKey);
+				$showWarning = true;
+				return back()
+					->withInput($request->only('email'))
+					->with([
+						'cooldown_seconds' => $cooldownBase,
+						'cooldown_until' => $cooldownUntil,
+						'show_warning' => $showWarning,
+						'attempts_left' => 1,
+					]);
+			} else {
+				Cache::put($cacheKey, $attempts, 300); // attempts expire after 5 minutes
+				$showWarning = true;
+				$attemptsLeft = max(0, 3 - $attempts);
+			}
 		}
 
-		return back()->withErrors([
-			'email' => 'The provided credentials do not match our records.',
-		])->withInput($request->only('email'));
+		return back()
+			->withInput($request->only('email'))
+			->with([
+				'show_warning' => $showWarning,
+				'attempts_left' => $attemptsLeft,
+			])
+			->withErrors([
+				'email' => 'The provided credentials do not match our records.',
+			]);
 	}
 
 	/**

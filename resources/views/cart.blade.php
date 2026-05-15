@@ -121,15 +121,12 @@
                                             @method('PUT')
                                             
                                             {{-- DECREASE BUTTON: SUBMITS THE FORM WITH action=decrease --}}
-                                            <button type="submit" name="action" value="decrease" class="qty-control__reduce quantity__minus border border-end border-gray-100 flex-shrink-0 h-48 w-48 text-neutral-600 flex-center hover-bg-main-600 hover-text-white">
+                                            <button type="button" class="qty-control__reduce quantity__minus border border-end border-gray-100 flex-shrink-0 h-48 w-48 text-neutral-600 flex-center hover-bg-main-600 hover-text-white" data-rowid="{{$item->rowId}}">
                                                 <i class="ph ph-minus"></i>
                                             </button>
-                                            
                                             {{-- QTY INPUT: The value submitted when action is not present --}}
-                                            <input type="number" name="qty" class="quantity__input flex-grow-1 border border-gray-100 border-start-0 border-end-0 text-center w-32 px-4" value="{{$item->qty}}" min="1">
-                                            
-                                            {{-- INCREASE BUTTON: SUBMITS THE FORM WITH action=increase --}}
-                                            <button type="submit" name="action" value="increase" class="qty-control__increase quantity__plus border border-end border-gray-100 flex-shrink-0 h-48 w-48 text-neutral-600 flex-center hover-bg-main-600 hover-text-white">
+                                            <input type="number" name="qty_{{$item->rowId}}" id="qty-input-{{$item->rowId}}" class="quantity__input flex-grow-1 border border-gray-100 border-start-0 border-end-0 text-center w-32 px-4" value="{{$item->qty}}" min="1" max="{{$product->quantity}}" data-rowid="{{$item->rowId}}" data-maxqty="{{$product->quantity}}">
+                                            <button type="button" class="qty-control__increase quantity__plus border border-end border-gray-100 flex-shrink-0 h-48 w-48 text-neutral-600 flex-center hover-bg-main-600 hover-text-white" data-rowid="{{$item->rowId}}">
                                                 <i class="ph ph-plus"></i>
                                             </button>
                                             
@@ -184,56 +181,7 @@
                 </div>
             </div>
             <div class="col-xl-3 col-lg-4">
-                <div class="cart-sidebar border border-gray-100 rounded-8 px-24 py-40">
-                    <h6 class="text-xl mb-32">Cart Totals</h6>
-                    <div class="bg-color-three rounded-8 p-24">
-                      @php
-                          // Get normalized checkout values, defaulting to cart subtotal if not set
-                          $checkout = Session::get('checkout', ['subtotal' => Cart::instance('cart')->subtotal(), 'delivery_fee' => '0.00', 'total' => Cart::instance('cart')->subtotal()]);
-                          $deliveryFee = $checkout['delivery_fee'];
-                          $finalTotal = $checkout['total'];
-                      @endphp
-                      @if(Session::has('discounts'))
-                            <div class="mb-32 flex-between gap-8">
-                                <span class="text-gray-900 font-heading-two text-xl fw-semibold">Discount: ({{Session::get('coupon')['code']}})</span>
-                                <span class="text-gray-900 font-heading-two text-md fw-bold">원{{Session::get('discounts')['discount']}}</span>
-                            </div>
-                            <div class="mb-32 flex-between gap-8">
-                                <span class="text-gray-900 font-heading-two text-xl fw-semibold">Subtotal</span>
-                                <span class="text-gray-900 font-heading-two text-md fw-bold">원{{Cart::instance('cart')->subTotal()}}</span>
-                            </div>
-                      @else
-                        <div class="mb-32 flex-between gap-8">
-                            <span class="text-gray-900 font-heading-two">Subtotal</span>
-                            <span class="text-gray-900 fw-semibold">원{{Cart::instance('cart')->subTotal()}}</span>
-                        </div>
-                      @endif
-                      
-                      {{-- DELIVERY FEE SECTION --}}
-                        <div class="mb-32 flex-between gap-8">
-                            <span class="text-gray-900 font-heading-two">Delivery Fee</span>
-                            <span class="text-gray-900 fw-semibold">
-                                @if(floatval($deliveryFee) > 0)
-                                    원{{ number_format(floatval($deliveryFee), 0) }}
-                                @else
-                                    Free
-                                @endif
-                            </span>
-                        </div>
-                    </div>  
-                    <div class="bg-color-three rounded-8 p-24 mt-24">
-                        <div class="flex-between gap-8">
-                            <span class="text-gray-900 text-xl fw-semibold">Total</span>
-                            <span class="text-gray-900 text-xl fw-semibold">원{{ number_format(floatval($finalTotal), 0) }}</span>
-                        </div>
-                    </div>
-                    <a href="{{route('cart.checkout')}}" class="btn btn-main mt-40 py-18 w-100 rounded-8 {{ $hasOutOfStock ? 'disabled opacity-50 cursor-not-allowed' : '' }}" @if($hasOutOfStock) onclick="return false;" @endif>Proceed to checkout</a>
-                    @if($hasOutOfStock)
-                        <p class="text-danger mt-2 text-center fw-semibold">
-                            Some items are out of stock. Please remove them to proceed.
-                        </p>
-                    @endif
-                </div>
+                @include('partials.cart_sidebar', ['items' => $items, 'hasOutOfStock' => $hasOutOfStock])
             </div>
         </div>
     </div>
@@ -241,49 +189,94 @@
 @endsection 
 @push('scripts')
 <script>
-    $(function(){
-        // The individual increase/decrease buttons still submit the form directly.
-        $(".qty-control__increase").on("click",function(e){});
-        $(".qty-control__reduce").on("click",function(e){});
-        $(".remove-cart").on("click",function(){
-            $(this).closest('form').submit();
-        });
+$(function(){
+    // Prevent input above max stock and auto-update on change
+    $(document).on('input', '.quantity__input', function() {
+        var max = parseInt($(this).attr('max'));
+        var min = parseInt($(this).attr('min')) || 1;
+        var val = parseInt($(this).val());
+        if (val > max) {
+            $(this).val(max);
+        } else if (val < min || isNaN(val)) {
+            $(this).val(min);
+        }
+    });
+    // Auto-update cart on input change (debounced)
+    let debounceTimer = null;
+    $(document).on('change', '.quantity__input', function() {
+        var form = $(this).closest('form');
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(function() {
+            form.submit();
+        }, 200);
+    });
 
-        // NEW LOGIC FOR "UPDATE CART" BUTTON
-        $("#update-all-cart-btn").on("click", function() {
-            // Find all forms that update quantity and submit them
-            $('.qty-update-form').each(function() {
-                var form = $(this);
-                // Temporarily remove the 'name' attribute from the +/- buttons 
-                // so the form only submits the 'qty' input value when the main update button is clicked.
-                var increaseButton = form.find('.qty-control__increase');
-                var decreaseButton = form.find('.qty-control__reduce');
-                
-                // Only modify buttons if they are part of the form submission process
-                if (increaseButton.length && decreaseButton.length) {
-                    increaseButton.attr('data-temp-name', increaseButton.attr('name')).removeAttr('name');
-                    decreaseButton.attr('data-temp-name', decreaseButton.attr('name')).removeAttr('name');
+    // AJAX quantity update
+    $(document).on('submit', '.qty-update-form', function(e) {
+        e.preventDefault();
+        var form = $(this);
+        var rowId = form.find('.quantity__input').data('rowid');
+        var qty = form.find('.quantity__input').val();
+        var url = form.attr('action');
+        var method = form.find('input[name="_method"]').val() || 'POST';
+        // Only send the correct qty input for this row
+        var data = form.find('.quantity__input').serialize() + '&' + form.find('input[name="_token"]').serialize();
+        $.ajax({
+            url: url,
+            type: method,
+            data: data,
+            headers: {'X-CSRF-TOKEN': form.find('input[name="_token"]').val()},
+            success: function(response) {
+                // Replace only the row for this item
+                if (response && response.updated_row_html && rowId) {
+                    var row = form.closest('tr');
+                    row.replaceWith(response.updated_row_html);
                 }
-
-                // Submit the form
-                form.submit();
-                
-                // Restore the 'name' attribute immediately after submitting (optional, but good practice)
-                if (increaseButton.length && decreaseButton.length) {
-                    increaseButton.attr('name', increaseButton.attr('data-temp-name')).removeAttr('data-temp-name');
-                    decreaseButton.attr('name', decreaseButton.attr('data-temp-name')).removeAttr('data-temp-name');
+                // Optionally update cart totals/sidebar
+                if (response && response.cart_totals_html) {
+                    $('.cart-sidebar').html(response.cart_totals_html);
                 }
-            });
-        });
-        
-        // Ensure that hitting ENTER in a quantity input field updates that item's quantity
-        $(".quantity__input").on("keypress", function(e) {
-            if (e.which === 13) { // 13 is the keycode for ENTER
-                e.preventDefault();
-                $(this).closest('form').submit();
+            },
+            error: function(xhr) {
+                alert('Could not update quantity.');
             }
         });
-    })
+    });
+    // Plus/Minus buttons
+    $(document).on('click', '.qty-control__increase', function() {
+        var rowId = $(this).data('rowid');
+        var input = $('#qty-input-' + rowId);
+        var max = parseInt(input.attr('max'));
+        var val = parseInt(input.val()) || 1;
+        if (val < max) {
+            input.val(val + 1).trigger('change');
+        }
+    });
+    $(document).on('click', '.qty-control__reduce', function() {
+        var rowId = $(this).data('rowid');
+        var input = $('#qty-input-' + rowId);
+        var min = parseInt(input.attr('min')) || 1;
+        var val = parseInt(input.val()) || min;
+        if (val > min) {
+            input.val(val - 1).trigger('change');
+        }
+    });
+
+    // The rest of your logic (remove, update all, ENTER key, etc.)
+    $(".remove-cart").on("click",function(){
+        $(this).closest('form').submit();
+    });
+    $("#update-all-cart-btn").on("click", function() {
+        $('.qty-update-form').each(function() {
+            $(this).submit();
+        });
+    });
+    $(".quantity__input").on("keypress", function(e) {
+        if (e.which === 13) {
+            e.preventDefault();
+            $(this).closest('form').submit();
+        }
+    });
+});
 </script>
-    
 @endpush

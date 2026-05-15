@@ -79,48 +79,54 @@ class CartController extends Controller
         $this->setAmountforCheckout(); // Update total after quantity change
         return redirect()->back();
     }
-     public function updateQty(Request $request, $rowId){
-        // 1. Get the new quantity from the request
-        if ($request->action) {
-            // Logic for +/- buttons submitted via the form
-            $item = Cart::instance('cart')->get($rowId);
-            if ($request->action === 'increase') {
-                $newQty = $item->qty + 1;
-            } elseif ($request->action === 'decrease') {
-                $newQty = max(1, $item->qty - 1); // Ensure qty is at least 1
-            } else {
-                $newQty = (int)$request->qty;
-            }
-        } else {
-            // Logic for direct input or mass "Update Cart" button submit
-            $newQty = (int)$request->qty;
+    public function updateQty(Request $request, $rowId){
+        // Support AJAX and normal requests
+        $inputQty = $request->input('qty_' . $rowId, $request->qty);
+        $newQty = (int)$inputQty;
+        if ($newQty < 1) $newQty = 1;
+        $item = Cart::instance('cart')->get($rowId);
+        $product = $item ? $item->model : null;
+        if ($product && $newQty > $product->quantity) {
+            $newQty = $product->quantity;
         }
-
-        // 2. Validate the quantity (must be at least 1)
-        if ($newQty < 1) {
-             $newQty = 1; 
-        }
-
         try {
-            // 3. Update the cart item
             Cart::instance('cart')->update($rowId, $newQty);
-
-            // 4. Update session amounts (including delivery fee)
             $this->setAmountforCheckout();
-            
-            // 5. Store cart state if logged in
             if (Auth::check()) {
                 Cart::instance('cart')->store(Auth::id());
             }
-
-            // 6. Redirect back to the cart page
+            if ($request->ajax() || $request->wantsJson()) {
+                // Render updated row
+                $items = Cart::instance('cart')->content();
+                $updatedItem = $items->where('rowId', $rowId)->first();
+                $rowHtml = view('partials.cart_row', ['item' => $updatedItem])->render();
+                // Render sidebar
+                $categories = Category::orderBy('name')->get();
+                $hasOutOfStock = false;
+                foreach ($items as $cartItem) {
+                    $prod = $cartItem->model;
+                    if ($prod->quantity <= 0 || $prod->stock_status === 'outstock') {
+                        $hasOutOfStock = true;
+                        break;
+                    }
+                }
+                $sidebarHtml = view('partials.cart_sidebar', [
+                    'items' => $items,
+                    'hasOutOfStock' => $hasOutOfStock
+                ])->render();
+                return response()->json([
+                    'updated_row_html' => $rowHtml,
+                    'cart_totals_html' => $sidebarHtml,
+                ]);
+            }
             return redirect()->route('cart.index')->with('success', 'Cart item quantity updated successfully!');
-            
         } catch (\Exception $e) {
-            // Log the error or handle it as needed
+            if ($request->ajax() || $request->wantsJson()) {
+                return response()->json(['error' => 'Could not update cart quantity.'], 500);
+            }
             return redirect()->route('cart.index')->with('error', 'Could not update cart quantity.');
         }
-    } 
+    }
     public function remove_item($rowId){
         Cart::instance('cart')->remove($rowId);
 

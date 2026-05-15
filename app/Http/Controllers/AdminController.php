@@ -36,7 +36,7 @@ class AdminController extends Controller
     public function index(Request $request)
     {
         // 🔹 1. Filters
-        $year = $request->get('year', date('Y')); // default current year
+        $year = $request->get('year'); // default to all years
         $month = $request->get('month');         // optional month
         $filter = $request->get('filter', 'all'); // legacy filter options
 
@@ -97,12 +97,19 @@ class AdminController extends Controller
         ", $bindings);
 
         // 🔹 5. Monthly breakdown (for chart) with parameter binding
-        $monthlyQueryBindings = [$year];
-        $monthCondition = '';
+        $monthlyQueryBindings = [];
+        $whereClauseParts = [];
+        
+        if ($year) {
+            $whereClauseParts[] = "YEAR(created_at) = ?";
+            $monthlyQueryBindings[] = $year;
+        }
         if ($month) {
-            $monthCondition = 'AND MONTH(created_at) = ?';
+            $whereClauseParts[] = "MONTH(created_at) = ?";
             $monthlyQueryBindings[] = $month;
         }
+
+        $whereClause = count($whereClauseParts) > 0 ? 'WHERE ' . implode(' AND ', $whereClauseParts) : '';
 
         $monthlydatas = DB::select("
             SELECT 
@@ -121,8 +128,7 @@ class AdminController extends Controller
                     SUM(IF(status='delivered', total, 0)) AS TotalDeliveredAmount,
                     SUM(IF(status='canceled', total, 0)) AS TotalCanceledAmount
                 FROM orders
-                WHERE YEAR(created_at) = ?
-                $monthCondition
+                $whereClause
                 GROUP BY MONTH(created_at)
             ) D ON D.MonthNo = M.id
         ", $monthlyQueryBindings);
@@ -1249,7 +1255,7 @@ class AdminController extends Controller
         
         return redirect()->route('admin.settings')->with('status', 'Social links updated successfully!');
     }
-// 2. Handle the update submission
+    // 2. Handle the update submission
     public function updateUserRole(Request $request, $id)
     {
         $request->validate([
